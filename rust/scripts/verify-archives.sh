@@ -33,6 +33,7 @@ while read -r archive names; do
     [ -f "$path" ] || { echo "FAIL  missing"; failed=1; continue; }
     unpacked=$(mktemp -d)
     tar -xzf "$path" -C "$unpacked"
+    # shellcheck disable=SC2012 # the names were checked; ls -A is portable to busybox
     got=$(cd "$unpacked" && ls -A | sort)
     # shellcheck disable=SC2086 # names is a list of checked names
     want=$(printf '%s\n' $names | sort)

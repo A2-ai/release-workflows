@@ -16,7 +16,7 @@ bins=$(words "${BINS:?BINS lists the binaries}")
 export CARGO_TARGET_DIR=target
 
 set -- --release --locked --target "$target"
-# shellcheck disable=SC2086 # cargo-args is a word list, checked by plan.sh
+# shellcheck disable=SC2046 # cargo-args is a word list, checked by plan.sh
 set -- "$@" $(words "${CARGO_ARGS:-}")
 for name in $bins; do
     set -- "$@" --bin "$name"

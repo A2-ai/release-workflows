@@ -6,7 +6,7 @@
 
 # Prints its arguments with every run of whitespace (spaces, tabs, CR, LF) turned into one space, trimmed.
 words() {
-    # shellcheck disable=SC2086 # splitting on whitespace is the point
+    # shellcheck disable=SC2046 # splitting on whitespace is the point
     set -- $(printf '%s' "$*" | tr '\r\n\t' '   ')
     printf '%s' "$*"
 }

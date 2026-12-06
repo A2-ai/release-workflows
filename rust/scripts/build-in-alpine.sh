@@ -21,6 +21,7 @@ echo "Alpine $(cat /etc/alpine-release); $(gcc --version | head -n 1)"
 git config --global --add safe.directory "$PWD"
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
     | sh -s -- -y --profile minimal --default-toolchain "${RUST_TOOLCHAIN:?}" --target "$target"
+# shellcheck source=/dev/null # written by rustup
 . "$HOME/.cargo/env"
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
 

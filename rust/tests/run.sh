@@ -59,7 +59,6 @@ out=$(plan BINS="  a
 	b  " TARGETS="x86_64-unknown-linux-gnu
 " 2>/dev/null)
 case $out in *"bins=a b"*"targets=x86_64-unknown-linux-gnu"*) ok "plan: whitespace and newlines in lists" ;; *) bad "plan: whitespace: $out" ;; esac
-printf 'plan: CRLF in lists\n' >/dev/null
 out=$(plan BINS="$(printf 'a\r\nb\r\n')" 2>/dev/null)
 case $out in *"bins=a b"*) ok "plan: CRLF in lists" ;; *) bad "plan: CRLF: $out" ;; esac
 
@@ -143,14 +142,15 @@ printf 'two' >"$tmp/rel/b"
 chmod +x "$tmp/rel/a" "$tmp/rel/b"
 pkg() { (cd "$tmp" && env BINS="a b" VERSION=1.2.3 "$@" sh "$scripts/package.sh" x86_64-unknown-linux-gnu rel "dist-$LAYOUT_NAME"); }
 LAYOUT_NAME=pb expect_pass "package: per-binary" pkg LAYOUT=per-binary
-got=$(cd "$tmp/dist-pb" && ls | tr '\n' ' ')
-[ "$got" = "a-v1.2.3-x86_64-unknown-linux-gnu.tar.gz b-v1.2.3-x86_64-unknown-linux-gnu.tar.gz " ] \
-    && ok "package: per-binary names" || bad "package: per-binary names: $got"
-[ "$(tar -tzf "$tmp/dist-pb/b-v1.2.3-x86_64-unknown-linux-gnu.tar.gz")" = b ] \
-    && ok "package: per-binary holds one binary" || bad "package: per-binary contents"
+# check NAME GOT WANT
+check() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: got '$2', want '$3'"; fi; }
+# shellcheck disable=SC2012 # names this test chose
+check "package: per-binary names" "$(cd "$tmp/dist-pb" && ls | tr '\n' ' ')" \
+    "a-v1.2.3-x86_64-unknown-linux-gnu.tar.gz b-v1.2.3-x86_64-unknown-linux-gnu.tar.gz "
+check "package: per-binary holds one binary" "$(tar -tzf "$tmp/dist-pb/b-v1.2.3-x86_64-unknown-linux-gnu.tar.gz")" b
 LAYOUT_NAME=pt expect_pass "package: per-target" pkg LAYOUT=per-target ARCHIVE_NAME=bundle
-got=$(tar -tzf "$tmp/dist-pt/bundle-v1.2.3-x86_64-unknown-linux-gnu.tar.gz" | sort | tr '\n' ' ')
-[ "$got" = "a b " ] && ok "package: per-target holds every binary" || bad "package: per-target contents: $got"
+check "package: per-target holds every binary" \
+    "$(tar -tzf "$tmp/dist-pt/bundle-v1.2.3-x86_64-unknown-linux-gnu.tar.gz" | sort | tr '\n' ' ')" "a b "
 LAYOUT_NAME=missing expect_fail "package: a missing binary fails" "" pkg LAYOUT=per-binary BINS="a c"
 
 echo "$passed passed, $failed failed"

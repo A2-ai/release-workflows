@@ -47,6 +47,7 @@ archives_for "$target" | while read -r archive names; do
     *) "$tar" -czf "$path" -C "$dir" $files ;;
     esac
 
+    # shellcheck disable=SC2086 # files is a list of checked names
     want=$(printf '%s\n' $files | sort)
     case $archive in
     *.zip) listed=$("$tar" -tf "$path") ;;
@@ -59,6 +60,7 @@ archives_for "$target" | while read -r archive names; do
     fi
     unpacked=$(mktemp -d)
     "$tar" -xf "$path" -C "$unpacked"
+    # shellcheck disable=SC2012 # the names were checked; ls -A is portable to busybox
     got=$(cd "$unpacked" && ls -A | sort)
     if [ "$got" != "$want" ]; then
         echo "FAIL  $archive unpacks to $(words "$got"), want $(words "$want")" >&2

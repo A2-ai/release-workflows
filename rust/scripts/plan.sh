@@ -120,7 +120,7 @@ if [ "$problems" -gt 0 ]; then
 fi
 
 # --- matrices and the expected archives ---
-linux_gnu= linux_musl= macos= windows= verify= assets=
+linux_gnu='' linux_musl='' macos='' windows='' verify='' assets=''
 add() { # variable-name json-object
     eval "_cur=\$$1"
     # shellcheck disable=SC2154 # _cur is set by the eval above
@@ -143,6 +143,7 @@ for target in $TARGETS; do
 $(archives_for "$target")
 END
 done
+# shellcheck disable=SC2086 # checked names
 assets=$(printf '%s\n' $assets | sort | tr '\n' ' ')
 assets=$(words "$assets")
 
@@ -162,4 +163,5 @@ out=${GITHUB_OUTPUT:-/dev/stdout}
 
 echo "version $VERSION; binaries: $BINS; layout $LAYOUT" >&2
 echo "the release will hold these archives, plus checksums.txt:" >&2
+# shellcheck disable=SC2086 # checked names
 printf '  %s\n' $assets >&2

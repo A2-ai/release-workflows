@@ -1,0 +1,6 @@
+# actionlint 1.7.12 does not know the job.workflow_repository, job.workflow_sha and job.workflow_ref contexts yet
+# (documented by GitHub, and used to fetch the scripts at the pinned commit). Ignore only that message.
+paths:
+  .github/workflows/rust-release.yml:
+    ignore:
+      - 'property "workflow_(repository|sha|ref)" is not defined in object type'
