@@ -1,0 +1,272 @@
+# Rust command-line tools
+
+[`rust-release.yml`](../.github/workflows/rust-release.yml) builds a Rust repository's binaries for Linux, macOS and
+Windows, checks each one on the machine it was built for and again in a clean image, and publishes them as a GitHub
+release with `checksums.txt` and build-provenance attestations. It is meant for pharos, rv, dvs2 and the org's other
+Rust command-line tools. [rust-build-ci-example](https://github.com/A2-ai/rust-build-ci-example) calls it and is its
+integration test.
+
+## A caller to copy
+
+`.github/workflows/release.yml` in the tool's repository:
+
+```yaml
+name: Release
+
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    permissions:
+      contents: write      # create the release
+      id-token: write      # sign the attestations
+      attestations: write  # store the attestations
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.1.0
+    with:
+      bins: mytool
+      version-package: mytool
+      cargo-args: --features cli
+```
+
+plus a smoke script per binary, `.github/release/smoke/mytool.sh` (see [Smoke scripts](#smoke-scripts)), and the
+`github-actions` ecosystem in `.github/dependabot.yml` so the pin moves.
+
+- **A pushed tag `vX.Y.Z`** builds, checks, attests and publishes. The tag must be `v` + the version of
+  `version-package`.
+- **A manual run** (Actions, Release, Run workflow) does everything except attesting and publishing, from any branch
+  or tag, and keeps the archives as the run's `dist` artifact for 7 days. Use it to try a change.
+
+### Doing something after the release
+
+The workflow's outputs let a caller chain jobs on it. For example, a Homebrew update that skips pre-releases:
+
+```yaml
+  homebrew:
+    needs: release
+    if: needs.release.outputs.published == 'true' && needs.release.outputs.prerelease == 'false'
+    runs-on: macos-latest
+    steps:
+      - run: echo "bump the formula to ${{ needs.release.outputs.version }} (${{ needs.release.outputs.tag }})"
+```
+
+A job with `needs:` runs reliably. A separate workflow listening for `release: created` does not run when the release
+is created with the workflow's own token, which is what this workflow uses.
+
+## Inputs
+
+| Input | Default | Meaning |
+| --- | --- | --- |
+| `bins` | (required) | Binary names, separated by spaces. Each is built with `--bin NAME`, checked, smoke-tested and shipped. Letters, digits, `.`, `_`, `-`; no duplicates. |
+| `version-package` | (required) | The Cargo package whose version (from `cargo metadata --locked`) names the release. A tag must be `v` + that version, and the version must be SemVer. |
+| `cargo-args` | `""` | Added to `cargo build` and `cargo test`: `--features cli`, `-p dvs-cli`, `--features cli,extra`. Words separated by spaces; letters, digits and `. _ , = : / + @ -` only, so no quoting (write feature lists with commas). |
+| `targets` | the six below, without `x86_64-apple-darwin` | Target triples to build, separated by spaces, from the [table](#targets). |
+| `layout` | `per-binary` | `per-binary`: one archive per binary per target, `NAME-vVERSION-TARGET.tar.gz` holding just that binary. `per-target`: one archive per target, `ARCHIVE-vVERSION-TARGET.tar.gz` holding every binary. `.zip` on Windows. Binaries sit at the top of the archive. |
+| `archive-name` | first of `bins` | `ARCHIVE` in `per-target` names. An error with `per-binary`. |
+| `version-check` | `name-version` | What `--version` must print; see [below](#the---version-check). |
+| `smoke-dir` | `.github/release/smoke` | Where the smoke scripts are, relative to the repository root. |
+| `require-smoke` | `true` | Fail if a binary has no smoke script. |
+| `draft` | `false` | Create the release as a draft. |
+| `rust-toolchain` | `1.99.1` | The toolchain for every build and the tests. Set through `RUSTUP_TOOLCHAIN`, so it wins over a `rust-toolchain.toml`. Move it on purpose. |
+| `macos-min` | `11.0` | `MACOSX_DEPLOYMENT_TARGET` for the macOS builds; the binary must declare exactly this minimum. |
+| `extra-system-dlls` | `""` | Windows DLLs to allow on top of the built-in system list. |
+| `dnf-packages` | `""` | Extra packages for the AlmaLinux (gnu) builds, such as `perl cmake`. |
+| `apk-packages` | `""` | Extra packages for the Alpine (musl) builds. |
+| `brew-packages` | `""` | Extra Homebrew packages for the macOS builds. |
+
+The plan job checks every input before anything is built, reports every problem it finds with a clear message, and
+stops: blank or duplicate `bins`, an unknown or repeated target, an unknown layout, an invalid version, a tag that
+does not match, characters that could be read as shell syntax in the package lists or `cargo-args`, a `smoke-dir`
+outside the repository.
+
+## Outputs
+
+| Output | Value |
+| --- | --- |
+| `version` | The release version, without the `v`. |
+| `tag` | The tag that was published; empty if nothing was published. |
+| `published` | `true` if a release (or draft) was created, `false` otherwise. |
+| `prerelease` | `true` if the version has a `-` before any `+` (`1.2.0-rc.1`), `false` otherwise. |
+
+## Targets
+
+| Target | Runner | Built in | Verified in | Needs |
+| --- | --- | --- | --- | --- |
+| `x86_64-unknown-linux-gnu` | `ubuntu-latest` | `almalinux:8` | `almalinux:8` | glibc 2.28 (RHEL 8 and later) |
+| `aarch64-unknown-linux-gnu` | `ubuntu-24.04-arm` | `almalinux:9` | `almalinux:9` | glibc 2.34 (RHEL 9 and later) |
+| `x86_64-unknown-linux-musl` | `ubuntu-latest` | `alpine:3`, by `docker run` | `busybox:latest` | nothing: static |
+| `aarch64-unknown-linux-musl` | `ubuntu-24.04-arm` | `alpine:3`, by `docker run` | `busybox:latest` | nothing: static |
+| `aarch64-apple-darwin` | `macos-latest` | the runner | – | macOS 11 (`macos-min`) |
+| `x86_64-apple-darwin` (opt in) | `macos-15-intel` | the runner | – | macOS 11 (`macos-min`) |
+| `x86_64-pc-windows-msvc` | `windows-latest` | the runner | – | Windows; no Visual C++ runtime |
+
+Why:
+
+- **A glibc build runs in the oldest OS it supports.** A binary needs the newest glibc symbol versions it was linked
+  against, so building on an old system sets the floor. x86_64 goes back to RHEL 8; arm64 servers are newer, so RHEL
+  9 is the floor there.
+- **Everything is built natively, never cross-compiled.** The arm64 Linux targets build on GitHub's arm64 runners and
+  Intel macOS on GitHub's Intel macOS runner, so no cross linker or cross C compiler is involved, and each binary is
+  run where it was built. `macos-15-intel` is GitHub's last Intel image; when it is retired, `x86_64-apple-darwin`
+  has to be cross-built on arm64 or dropped. It is opt-in because only rv ships it today.
+- **musl builds use Alpine**, where musl is the system C library, so C code in dependencies (ring, blake3, SQLite,
+  zstd) is compiled by musl's own compiler and the binary is static. The job runs on the runner and only the build
+  runs in Alpine through `docker run`: with an Alpine container job on the arm64 runner, `actions/checkout` failed to
+  start.
+- **Windows links the C runtime in** (`-C target-feature=+crt-static`), so a binary runs without the Visual C++
+  redistributable.
+- **One pinned toolchain** for every target and for the tests.
+
+## What runs
+
+1. **plan** checks the inputs, reads the version, on a tag checks the tag is `v` + the version, and turns `targets`
+   into one build matrix per family (gnu, musl, macOS, Windows) and the exact list of archives the release must
+   hold. A family with no targets is skipped.
+2. **test**: `cargo test --locked` with `cargo-args`, the pinned toolchain, on the commit being released.
+3. **build**, per target: `cargo build --release --locked --target TARGET CARGO_ARGS --bin NAME...`, into `./target`
+   whatever the repository's Cargo configuration says. The build sees a real git clone, and `GITHUB_SHA`, for a
+   `build.rs` that embeds the commit.
+4. **check**, per target, on the build machine, for each binary:
+   - `--version` (see below);
+   - architecture, and linkage: a gnu binary needs no glibc newer than its floor and no library outside glibc; a musl
+     binary has no interpreter and no shared libraries; a macOS binary links only `/usr/lib` and `/System/Library`
+     and declares exactly `macos-min`; a Windows binary imports only Windows system DLLs (a fixed list plus
+     `extra-system-dlls`, and `api-ms-win-core-*`), so no C runtime DLL;
+   - its smoke script.
+
+   Every inspection fails closed: if `readelf`, `objdump`, `otool`, `lipo` or `dumpbin` fails or prints nothing
+   usable, the check fails rather than passing on an empty answer.
+5. **package**: packs the archives, then lists each one, unpacks it into an empty directory, and requires exactly its
+   binaries, byte for byte the ones that were checked.
+6. **verify**, per Linux target: each archive, as uploaded, is unpacked on its own and its binaries run in a clean
+   image with no build tools (the gnu ones in the OS of their floor, the musl ones in `busybox`): `--version` again,
+   and the smoke script again, with the binary and the smoke directory mounted read-only. The image digest is logged.
+7. **release**: stops unless it received exactly the planned archives, no more and no fewer, then writes
+   `checksums.txt` from that list. Only on a pushed tag: attests provenance for every archive, checks the tag still
+   names the commit that was built, and runs `gh release create --verify-tag` (so it never creates a tag), as a
+   pre-release if the version has a `-` before any `+`, as a draft if `draft` is set. On any other event it keeps the
+   archives as the `dist` artifact.
+
+Logs record the versions that matter: the runner image, the OS release and `gcc` in the build containers, the Alpine
+release, `sw_vers`, the macOS SDK and `clang`, the Visual Studio version, `rustc -vV` and `cargo -V`, and the digest
+of every image pulled with `docker`.
+
+## The `--version` check
+
+The output must be exactly one line, after CR characters are removed (Windows consoles end lines with CRLF).
+`version-check` says what the line must be; every comparison is exact, never a pattern:
+
+| `version-check` | The line must be | For |
+| --- | --- | --- |
+| `name-version` | `NAME VERSION` | clap's default with the binary's own name |
+| `name-version-commit` | `NAME VERSION (COMMIT)`, COMMIT being 7 to 40 lowercase hex digits that begin the commit being built | tools that embed the commit, such as the example |
+| `version` | `WORD VERSION`, any one word | tools that print another name, such as clap's default, which prints the package name (`dvs-cli 0.5.1` for `dvs`) |
+| `none` | not checked; `--version` is not run | tools whose `--version` is something else; check it in the smoke script |
+
+VERSION is the version the plan job read, which on a tag is the tag without the `v`.
+
+## Smoke scripts
+
+The per-tool hook. For each binary NAME, if `<smoke-dir>/NAME.sh` exists in the calling repository, it runs:
+
+- **as** `sh <smoke-dir>/NAME.sh PATH_TO_BINARY`, with the binary's absolute path as the only argument;
+- **with** `NAME` (the binary name), `VERSION` (the release version), `TARGET` (the target triple) and `FIXTURES`
+  (`<smoke-dir>/fixtures`, which may not exist) in its environment;
+- **in** a new, empty working directory it may write to;
+- **where**: on the build machine after the checks above, for every target (Git Bash's `sh` on Windows, the system
+  `sh` on macOS, busybox `sh` in Alpine), and again in the clean verify image for each Linux target (`sh` of
+  AlmaLinux, or busybox). In the verify image the binary is at `/w/NAME`, the smoke directory is mounted read-only at
+  `/smoke`, so `FIXTURES` is `/smoke/fixtures`, and there are no build tools. The containers happen to have the
+  runner's network, but a smoke script should not need it.
+
+It passes by exiting 0. Anything else fails the build (or the verify job), and with it the release. With
+`require-smoke: true` (the default), a binary with no script fails too.
+
+Write it in **POSIX sh**: no arrays, no `[[ ]]`, no `pipefail`, nothing dash or busybox `sh` lacks. Exercise what can
+break in a release build and not in `cargo test`: the native libraries the binary links (TLS, compression, hashing,
+SQLite), file formats, a real command on a fixture. Do not rely on the network, on R, or on anything the clean
+images do not have. For example:
+
+```sh
+#!/bin/sh
+set -eu
+bin=$1
+"$bin" --help >/dev/null
+"$bin" init
+"$bin" add "$FIXTURES/data.csv"
+"$bin" status | grep -q data.csv
+```
+
+## Where the scripts come from
+
+A reusable workflow runs in the caller's checkout, so its helper scripts ([`scripts/`](scripts)) are not there. Each
+job checks them out from this repository at `job.workflow_sha`, the commit of the workflow file that defines the
+running job, which is the commit the caller pinned. The next step compares `git rev-parse HEAD` of that checkout
+with `job.workflow_sha`, fails on any difference or an empty value, and logs both, for example:
+
+```
+workflow: A2-ai/release-workflows/.github/workflows/rust-release.yml@8fdd3245ca3ed9bde171f868dcc1a32d6760605b
+scripts:  8fdd3245ca3ed9bde171f868dcc1a32d6760605b
+```
+
+The scripts are then moved out of the caller's working tree, to `$RUNNER_TEMP/release-scripts`, so the build sees
+an unmodified checkout. `job.workflow_sha` is documented by GitHub but not available on GitHub Enterprise Server,
+and actionlint 1.7.12 does not know it yet ([`.github/actionlint.yaml`](../.github/actionlint.yaml) ignores just
+that message).
+
+## Verifying a release
+
+Each archive has an attestation signed by this workflow, for the calling repository. To check an archive came from
+`A2-ai/mytool`'s release, built by this workflow:
+
+```sh
+shasum -a 256 -c checksums.txt --ignore-missing
+gh attestation verify mytool-v1.2.0-x86_64-unknown-linux-gnu.tar.gz \
+  --repo A2-ai/mytool \
+  --signer-workflow A2-ai/release-workflows/.github/workflows/rust-release.yml
+```
+
+`--repo` is the tool's repository: the source the archive was built from. `--signer-workflow` is this workflow,
+because the signing happens in it, not in the caller's `release.yml`. Add `--source-ref refs/tags/v1.2.0` to also
+require the tag, or `--signer-digest <sha>` to require a particular commit of this workflow.
+
+## What the checks establish, and what they do not
+
+They establish, for every archive that is published:
+
+- it was built from the tagged commit, with the pinned toolchain and `--locked` dependencies, by this workflow at the
+  commit the caller pinned (the attestation records both);
+- its binaries are for the right architecture and declare the right linkage: glibc floor, static musl, system-only
+  libraries on macOS and Windows, the macOS minimum;
+- they start, print the right version, and pass the tool's smoke script, on the build machine and, for Linux, in the
+  oldest userspace they claim;
+- the release holds exactly the planned archives, each holding exactly its binaries, and `checksums.txt` matches them.
+
+They do not establish:
+
+- **that a binary runs on the oldest system it declares.** The verify images are that OS's userspace on the runner's
+  kernel and CPU, not a real RHEL 8 machine. macOS and Windows binaries are only run on the build runner (macOS 15 or
+  later, Windows Server 2025), not on macOS 11 or a clean Windows install. A binary can still call a symbol a system
+  lacks on a path the smoke script does not reach.
+- **more than the smoke script covers.** The checks run the tool on one CPU; runtime-selected assembly paths for other
+  CPUs are not reached.
+- **reproducibility.** The builds are locked but not byte-for-byte reproducible: container images (`almalinux:8`,
+  `alpine:3`, `busybox:latest`) and OS packages are not pinned, so they get security fixes (the digests are logged);
+  the rustup installer is fetched from `sh.rustup.rs` without a pinned digest; runner images and SDKs move; and
+  archive metadata (timestamps, owners, permissions) is not normalized.
+- **dynamic loading.** The linkage checks read what a binary imports; a library loaded at run time on an untested
+  path is not seen.
+
+## Notes and limits
+
+- **No caching.** Every build starts cold. That keeps release builds independent of cache contents; add a dependency
+  cache only with keys covering target, libc, toolchain, features and flags.
+- **The test job runs on Linux x86_64 only**, with `cargo-args`. Platform-specific tests belong in the caller's CI.
+- **Archives are not normalized**, as above. Their checksums are what consumers pin.
+- **Tag protection** is the caller's job: see the repository [README](../README.md#recommended-repository-settings-for-callers).
+- **Windows on arm64** is not a supported target yet; GitHub has `windows-11-arm` runners if it is needed.
