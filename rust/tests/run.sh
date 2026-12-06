@@ -101,11 +101,13 @@ expect_fail "plan: a plain v tag with a tag prefix" "the tag must be server-v1.2
     plan TAG_PREFIX=server-v GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3
 expect_fail "plan: another tool's tag" "the tag must be v1.2.3" plan GITHUB_REF_TYPE=tag GITHUB_REF_NAME=server-v1.2.3
 expect_pass "plan: a tag prefix on a branch" plan TAG_PREFIX=server-v
+# shellcheck disable=SC2016 # a literal $(id), which must be refused, not run
 for prefix in "" "-v" "1v" "a v" 'v$(id)' "v/"; do
     expect_fail "plan: tag prefix '$prefix' refused" "tag-prefix '$prefix' must start with a letter" plan TAG_PREFIX="$prefix"
 done
 
 # --- previous-tag.sh ---
+# shellcheck disable=SC2086 # $1 is a space-separated list of tags, one per line on stdin
 previous() { printf '%s\n' $1 | "$RELEASE_SH" "$scripts/previous-tag.sh" "$2" "$3"; }
 check_previous() {
     name=$1 want=$2; shift 2
