@@ -7,8 +7,10 @@
 # Reads the workflow inputs from the environment: VERSION (from `cargo metadata`), BINS, TARGETS, LAYOUT,
 # ARCHIVE_NAME (blank: the first binary), VERSION_CHECK, RUST_TOOLCHAIN, MACOS_MIN, CARGO_ARGS, DNF_PACKAGES,
 # APK_PACKAGES, BREW_PACKAGES, EXTRA_SYSTEM_DLLS, SMOKE_DIR, and GITHUB_REF_TYPE / GITHUB_REF_NAME for the tag check.
-# Writes `key=value` lines to $GITHUB_OUTPUT, or to stdout when it is unset. Reports every problem it finds, then
-# fails if there was any.
+# Writes `key=value` lines to $GITHUB_OUTPUT, or to stdout when it is unset; list values are written normalized (one
+# space between words, no CR, LF or tab), and every later job uses those, never the raw inputs. Also checks, in the
+# caller's checkout (the current directory), that SMOKE_DIR and each smoke script resolve inside the repository, and
+# with REQUIRE_SMOKE=true that every binary has one. Reports every problem it finds, then fails if there was any.
 set -eu
 set -f
 scripts=$(dirname "$0")
@@ -101,11 +103,22 @@ fi
 check_chars() { # label value
     case $2 in *[!A-Za-z0-9\ ._,=:/+@-]*) problem "$1 holds characters other than letters, digits, space and . _ , = : / + @ -" ;; esac
 }
-check_chars cargo-args "$(words "${CARGO_ARGS-}")"
-check_chars dnf-packages "$(words "${DNF_PACKAGES-}")"
-check_chars apk-packages "$(words "${APK_PACKAGES-}")"
-check_chars brew-packages "$(words "${BREW_PACKAGES-}")"
-for dll in $(words "${EXTRA_SYSTEM_DLLS-}"); do
+CARGO_ARGS=$(words "${CARGO_ARGS-}")
+DNF_PACKAGES=$(words "${DNF_PACKAGES-}")
+APK_PACKAGES=$(words "${APK_PACKAGES-}")
+BREW_PACKAGES=$(words "${BREW_PACKAGES-}")
+EXTRA_SYSTEM_DLLS=$(words "${EXTRA_SYSTEM_DLLS-}")
+check_chars cargo-args "$CARGO_ARGS"
+check_packages() { # label value
+    check_chars "$1" "$2"
+    for _pkg in $2; do
+        case $_pkg in -*) problem "$1: '$_pkg' looks like an option; list package names only" ;; esac
+    done
+}
+check_packages dnf-packages "$DNF_PACKAGES"
+check_packages apk-packages "$APK_PACKAGES"
+check_packages brew-packages "$BREW_PACKAGES"
+for dll in $EXTRA_SYSTEM_DLLS; do
     case $dll in *.dll | *.DLL) valid_name "$dll" || problem "extra-system-dlls: '$dll' is not a DLL name" ;;
     *) problem "extra-system-dlls: '$dll' does not end in .dll" ;; esac
 done
@@ -114,13 +127,35 @@ case ${SMOKE_DIR-} in
 *[!A-Za-z0-9._/-]*) problem "smoke-dir '${SMOKE_DIR-}' holds characters other than letters, digits and . _ / -" ;;
 esac
 
+# The smoke scripts, as they are in the checkout: the directory and each script must resolve inside the repository.
+case ${REQUIRE_SMOKE:-true} in true | false) ;; *) problem "require-smoke is '${REQUIRE_SMOKE-}'; it must be true or false" ;; esac
+if [ "$problems" -eq 0 ]; then
+    if resolve_smoke_dir; then
+        for name in $BINS; do
+            if script=$(smoke_script "$name"); then
+                if [ -z "$script" ] && [ "${REQUIRE_SMOKE:-true}" = true ]; then
+                    problem "$SMOKE_DIR/$name.sh does not exist, and require-smoke is true: add a smoke script for $name"
+                fi
+            else
+                problem "the smoke script for $name must be a file inside $SMOKE_DIR"
+            fi
+        done
+    else
+        problem "smoke-dir $SMOKE_DIR must be a directory inside the repository"
+    fi
+fi
+
 if [ "$problems" -gt 0 ]; then
     echo "$problems problem(s) with the release inputs" >&2
     exit 1
 fi
 
+# A pre-release has a `-` in its version, before any `+build` part.
+prerelease=false
+case ${VERSION%%+*} in *-*) prerelease=true ;; esac
+
 # --- matrices and the expected archives ---
-linux_gnu='' linux_musl='' macos='' windows='' verify='' assets=''
+linux_gnu='' linux_musl='' macos='' windows='' verify='' assets='' verify_targets=''
 add() { # variable-name json-object
     eval "_cur=\$$1"
     # shellcheck disable=SC2154 # _cur is set by the eval above
@@ -136,7 +171,10 @@ for target in $TARGETS; do
     macos) add macos "{\"target\":\"$target\",\"runner\":\"$runner\"}" ;;
     windows) add windows "{\"target\":\"$target\",\"runner\":\"$runner\"}" ;;
     esac
-    [ "$vimage" = - ] || add verify "{\"target\":\"$target\",\"runner\":\"$runner\",\"image\":\"$vimage\"}"
+    if [ "$vimage" != - ]; then
+        add verify "{\"target\":\"$target\",\"runner\":\"$runner\",\"image\":\"$vimage\"}"
+        verify_targets="$verify_targets $target"
+    fi
     while read -r archive _; do
         assets="$assets $archive"
     done <<END
@@ -146,6 +184,17 @@ done
 # shellcheck disable=SC2086 # checked names
 assets=$(printf '%s\n' $assets | sort | tr '\n' ' ')
 assets=$(words "$assets")
+
+verify_targets=$(words "$verify_targets")
+
+# A download-artifact pattern that matches exactly the named artifacts: PREFIX{a,b}, or PREFIX-a for just one.
+artifact_pattern() { # prefix targets
+    case $2 in
+    '') echo '' ;;
+    *' '*) echo "$1{$(printf '%s' "$2" | tr ' ' ',')}" ;;
+    *) echo "$1$2" ;;
+    esac
+}
 
 out=${GITHUB_OUTPUT:-/dev/stdout}
 {
@@ -159,9 +208,18 @@ out=${GITHUB_OUTPUT:-/dev/stdout}
     echo "windows=[$windows]"
     echo "verify=[$verify]"
     echo "assets=$assets"
+    echo "prerelease=$prerelease"
+    echo "cargo_args=$CARGO_ARGS"
+    echo "dnf_packages=$DNF_PACKAGES"
+    echo "apk_packages=$APK_PACKAGES"
+    echo "brew_packages=$BREW_PACKAGES"
+    echo "extra_system_dlls=$EXTRA_SYSTEM_DLLS"
+    echo "verify_targets=$verify_targets"
+    echo "build_pattern=$(artifact_pattern rust-release-build- "$TARGETS")"
+    echo "verified_pattern=$(artifact_pattern rust-release-verified- "$verify_targets")"
 } >>"$out"
 
-echo "version $VERSION; binaries: $BINS; layout $LAYOUT" >&2
+echo "version $VERSION (prerelease: $prerelease); binaries: $BINS; layout $LAYOUT" >&2
 echo "the release will hold these archives, plus checksums.txt:" >&2
 # shellcheck disable=SC2086 # checked names
 printf '  %s\n' $assets >&2

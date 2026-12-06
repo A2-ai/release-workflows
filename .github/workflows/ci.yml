@@ -44,15 +44,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # dash is Ubuntu's sh; busybox is the sh of Alpine and of the busybox verify image.
+        # dash is Ubuntu's sh; bash is Git Bash's and macOS's sh; busybox is the sh of Alpine and of the busybox verify
+        # image.
         shell: [dash, bash, busybox]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # RELEASE_SH makes the helper scripts, and the helpers they run, use the same shell as the test harness.
       - name: Script tests
         if: matrix.shell != 'busybox'
+        env:
+          RELEASE_SH: ${{ matrix.shell }}
         run: ${{ matrix.shell }} rust/tests/run.sh
       - name: Script tests, in Alpine
         if: matrix.shell == 'busybox'
-        run: docker run --rm -v "$PWD:/src:ro" -w /src alpine:3 sh -c 'apk add --no-cache tar >/dev/null; sh rust/tests/run.sh'
+        run: >-
+          docker run --rm -v "$PWD:/src:ro" -w /src -e RELEASE_SH=sh alpine:3
+          sh -c 'apk add --no-cache tar >/dev/null; readlink -f /bin/sh; sh rust/tests/run.sh'

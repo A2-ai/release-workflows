@@ -6,7 +6,8 @@
 # For each binary in $BINS in DIR:
 # - `--version` prints what $VERSION_CHECK asks for (see check-version.sh).
 # - It is built for the target's architecture, and links as its target promises:
-#   - *-linux-gnu: every versioned glibc symbol is at most $GLIBC_MAX, and it needs only glibc's own libraries;
+#   - *-linux-gnu: every versioned glibc symbol is at most $GLIBC_MAX, and it needs only glibc's own libraries and the
+#     GCC runtime (libgcc_s.so.1);
 #   - *-linux-musl: fully static, with no interpreter and no shared libraries;
 #   - *-apple-darwin: only libraries in /usr/lib and /System/Library, and a minimum macOS of exactly $MACOS_MIN;
 #   - *-windows-msvc: only Windows system DLLs (the list below, plus any in $EXTRA_SYSTEM_DLLS), so no C runtime DLL
@@ -26,6 +27,7 @@ target=$1
 dir=$2
 bins=$(words "${BINS:?BINS lists the binaries to check}")
 failed=0
+version_out=$(mktemp)
 
 fail() {
     echo "FAIL  $*"
@@ -59,8 +61,8 @@ for name in $bins; do
     [ -f "$bin" ] && [ -x "$bin" ] || { fail "$bin is missing"; continue; }
 
     if [ "$VERSION_CHECK" != none ]; then
-        if out=$("$bin" --version); then
-            printf '%s\n' "$out" | sh "$scripts/check-version.sh" "$name" || failed=1
+        if "$bin" --version >"$version_out"; then
+            "$RELEASE_SH" "$scripts/check-version.sh" "$name" <"$version_out" || failed=1
         else
             fail "--version exited with an error"
         fi
@@ -96,7 +98,7 @@ for name in $bins; do
         for lib in $libs; do
             case $lib in
             libc.so.6 | libm.so.6 | libpthread.so.0 | libdl.so.2 | librt.so.1 | libgcc_s.so.1 | ld-linux-*.so.*) ;;
-            *) fail "needs $lib, which is not part of glibc" ;;
+            *) fail "needs $lib, which is not part of glibc or the GCC runtime" ;;
             esac
         done
         ;;
@@ -148,7 +150,7 @@ for name in $bins; do
         ;;
     esac
 
-    TARGET=$target sh "$scripts/run-smoke.sh" "$name" "$bin" || failed=1
+    TARGET=$target "$RELEASE_SH" "$scripts/run-smoke.sh" "$name" "$bin" || failed=1
 done
 
 exit $failed

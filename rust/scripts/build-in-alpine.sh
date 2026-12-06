@@ -25,6 +25,6 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 . "$HOME/.cargo/env"
 export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
 
-sh "$scripts/build.sh" "$target"
-sh "$scripts/check-binaries.sh" "$target" "target/$target/release"
-sh "$scripts/package.sh" "$target" "target/$target/release" dist
+"$RELEASE_SH" "$scripts/build.sh" "$target"
+"$RELEASE_SH" "$scripts/check-binaries.sh" "$target" "target/$target/release"
+"$RELEASE_SH" "$scripts/package.sh" "$target" "target/$target/release" dist

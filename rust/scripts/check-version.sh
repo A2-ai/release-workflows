@@ -3,7 +3,8 @@
 #
 #   "$bin" --version | check-version.sh NAME
 #
-# CR characters are dropped first (Windows consoles end lines with CRLF); the output must then be exactly one line.
+# CR characters are dropped first (Windows consoles end lines with CRLF); the output must then be exactly one line,
+# with or without a final newline: an empty line before or after it fails.
 # VERSION_CHECK says what that line must be. Every comparison is an exact string comparison, never a pattern:
 #   name-version          "NAME VERSION"
 #   name-version-commit   "NAME VERSION (COMMIT)", COMMIT being 7 to 40 lowercase hex digits that begin $GITHUB_SHA
@@ -17,10 +18,13 @@ name=$1
 version=${VERSION:?VERSION is the release version}
 mode=${VERSION_CHECK:?VERSION_CHECK says what --version must print}
 
-out=$(cat)
-line=$(printf '%s' "$out" | tr -d '\r')
 nl='
 '
+# Read everything, keeping trailing newlines (a command substitution would drop them), then drop CRs and one final
+# newline.
+out=$(tr -d '\r'; echo x)
+out=${out%x}
+line=${out%"$nl"}
 fail() {
     echo "FAIL  --version printed '$line': $*"
     exit 1
