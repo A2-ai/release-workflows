@@ -27,7 +27,7 @@ jobs:
       contents: write      # create the release
       id-token: write      # sign the attestations
       attestations: write  # store the attestations
-    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.1
     with:
       bins: mytool
       version-package: mytool
@@ -78,7 +78,7 @@ on:
   workflow_dispatch:
 jobs:
   release:
-    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.1
     with:
       bins: mytool
       version-package: mytool
@@ -92,7 +92,7 @@ on:
   workflow_dispatch:
 jobs:
   release:
-    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.1
     with:
       bins: mytool-server
       version-package: mytool-server

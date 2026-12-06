@@ -35,7 +35,7 @@ jobs:
       contents: write
       id-token: write
       attestations: write
-    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.1
     with:
       bins: mytool
       version-package: mytool
@@ -55,7 +55,7 @@ internal, callers need access granted under Settings, Actions, Access.
   0.x, a minor bump may change inputs, outputs or asset names; after 1.0, only a major bump may. Each tag's GitHub
   release says what changed and what a caller must do.
 - **Callers pin the full commit SHA of a tag**, never a branch or a tag name: a tag can be moved, a commit cannot.
-  The version comment after the SHA (`# v0.2.0`) is what Dependabot reads.
+  The version comment after the SHA (`# v0.2.1`) is what Dependabot reads.
 - **Dependabot moves the pin.** A caller's `.github/dependabot.yml` with the `github-actions` ecosystem on `/`
   covers reusable workflows as well as actions; it opens a pull request when this repository tags a new version.
   Read the release notes, and merge when the caller's own dry run (a manual run of its release workflow) is green.
