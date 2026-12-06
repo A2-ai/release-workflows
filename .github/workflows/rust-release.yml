@@ -666,7 +666,11 @@ jobs:
   # publishes them.
   publish:
     needs: [plan, assemble]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    # Name what must have succeeded. Without a status function the condition would also require every job assemble
+    # depends on, and a caller with no musl or Windows targets has skipped build jobs, so nothing would be published.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.assemble.result == 'success'
+      && github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
       contents: write
