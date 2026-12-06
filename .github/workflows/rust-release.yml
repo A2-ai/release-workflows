@@ -722,7 +722,7 @@ jobs:
           [ "$DRAFT" = true ] && set -- "$@" --draft
           [ "$MAKE_LATEST" = false ] && set -- "$@" --latest=false
           [ -n "$NOTES_START" ] && set -- "$@" --notes-start-tag "$NOTES_START"
-          echo "prerelease=$PRERELEASE draft=$DRAFT make-latest=$MAKE_LATEST notes from: ${NOTES_START:-GitHub's default}"
+          echo "prerelease=$PRERELEASE draft=$DRAFT make-latest=$MAKE_LATEST notes from: ${NOTES_START:-the previous release}"
           # shellcheck disable=SC2046,SC2086 # checked archive names
           gh release create "$TAG" $(printf 'dist/%s ' $ASSETS) dist/checksums.txt --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "$TAG" --generate-notes "$@"
