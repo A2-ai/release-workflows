@@ -18,7 +18,7 @@ on:
         type: string
         required: true
       version-package:
-        description: The Cargo package whose version names the release. A tag must be v + that version.
+        description: The Cargo package whose version names the release. A tag must be tag-prefix + that version.
         type: string
         required: true
       cargo-args:
@@ -55,6 +55,18 @@ on:
         description: Publish the release as a draft.
         type: boolean
         default: false
+      tag-prefix:
+        description: >-
+          What comes before the version in the tag: v (v1.2.0), or another prefix such as server-v (server-v0.3.0) to
+          release a second tool from the same repository on its own tags.
+        type: string
+        default: v
+      make-latest:
+        description: >-
+          Mark the release as the repository's latest. Set false for a second tool's releases, so the repository's
+          latest release stays the main tool's.
+        type: boolean
+        default: true
       rust-toolchain:
         description: The Rust toolchain for every build and the tests.
         type: string
@@ -104,6 +116,7 @@ env:
   SMOKE_DIR: ${{ inputs.smoke-dir }}
   REQUIRE_SMOKE: ${{ inputs.require-smoke }}
   RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+  TAG_PREFIX: ${{ inputs.tag-prefix }}
 
 jobs:
   # Checks the inputs, reads the version, and on a tag checks the tag names it, before anything is built. Turns the
@@ -130,6 +143,7 @@ jobs:
       verify_targets: ${{ steps.plan.outputs.verify_targets }}
       build_pattern: ${{ steps.plan.outputs.build_pattern }}
       verified_pattern: ${{ steps.plan.outputs.verified_pattern }}
+      notes_start_tag: ${{ steps.previous.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -180,6 +194,20 @@ jobs:
           export VERSION
           echo "version $VERSION, commit $GITHUB_SHA, ref $GITHUB_REF"
           sh "$RELEASE_SCRIPTS/plan.sh"
+      # Release notes start at this tool's previous release (the newest published release whose tag is tag-prefix + a
+      # version), not at whichever release of the repository came last.
+      - name: Find this tool's previous release
+        id: previous
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -o pipefail
+          previous=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --limit 200 --json tagName \
+            --jq '.[].tagName' | sh "$RELEASE_SCRIPTS/previous-tag.sh" "$TAG_PREFIX" "$TAG")
+          echo "previous release with prefix $TAG_PREFIX: ${previous:-none}"
+          echo "tag=$previous" >> "$GITHUB_OUTPUT"
 
   # The test suite, with the release toolchain, on the commit being released.
   test:
@@ -678,6 +706,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           DRAFT: ${{ inputs.draft }}
+          MAKE_LATEST: ${{ inputs.make-latest }}
+          NOTES_START: ${{ needs.plan.outputs.notes_start_tag }}
           PRERELEASE: ${{ needs.plan.outputs.prerelease }}
         run: |
           set -f
@@ -690,7 +720,9 @@ jobs:
           set --
           [ "$PRERELEASE" = true ] && set -- "$@" --prerelease
           [ "$DRAFT" = true ] && set -- "$@" --draft
-          echo "prerelease=$PRERELEASE draft=$DRAFT"
+          [ "$MAKE_LATEST" = false ] && set -- "$@" --latest=false
+          [ -n "$NOTES_START" ] && set -- "$@" --notes-start-tag "$NOTES_START"
+          echo "prerelease=$PRERELEASE draft=$DRAFT make-latest=$MAKE_LATEST notes from: ${NOTES_START:-GitHub's default}"
           # shellcheck disable=SC2046,SC2086 # checked archive names
           gh release create "$TAG" $(printf 'dist/%s ' $ASSETS) dist/checksums.txt --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "$TAG" --generate-notes "$@"

@@ -37,8 +37,8 @@ jobs:
 plus a smoke script per binary, `.github/release/smoke/mytool.sh` (see [Smoke scripts](#smoke-scripts)), and the
 `github-actions` ecosystem in `.github/dependabot.yml` so the pin moves.
 
-- **A pushed tag `vX.Y.Z`** builds, checks, attests and publishes. The tag must be `v` + the version of
-  `version-package`.
+- **A pushed tag `vX.Y.Z`** builds, checks, attests and publishes. The tag must be `v` (or `tag-prefix`) + the
+  version of `version-package`.
 - **A manual run** (Actions, Release, Run workflow) does everything except attesting and publishing, from any branch
   or tag, and keeps the archives as the run's `rust-release-dist` artifact for 7 days. Use it to try a change.
 
@@ -65,6 +65,61 @@ cancelled, its outputs may be empty or partial. A job with `needs:` runs reliabl
 `release: created` does not run when the release is created with the workflow's own token, which is what this
 workflow uses.
 
+### Several tools in one repository
+
+When a repository ships two tools that are versioned on their own, such as a command-line tool and a language server
+in the same Cargo workspace, give each its own caller workflow, its own tag prefix and its own release:
+
+```yaml
+# .github/workflows/release.yml: mytool, on tags v1.2.0
+on:
+  push:
+    tags: ["v*.*.*"]
+  workflow_dispatch:
+jobs:
+  release:
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    with:
+      bins: mytool
+      version-package: mytool
+```
+
+```yaml
+# .github/workflows/release-mytool-server.yml: mytool-server, on tags mytool-server-v0.3.0
+on:
+  push:
+    tags: ["mytool-server-v*.*.*"]
+  workflow_dispatch:
+jobs:
+  release:
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
+    with:
+      bins: mytool-server
+      version-package: mytool-server
+      cargo-args: -p mytool-server
+      tag-prefix: mytool-server-v
+      make-latest: false
+```
+
+(each with the `permissions` block shown above). Then:
+
+- **a tag releases one tool.** `v1.3.0` builds and publishes `mytool` only, and `mytool-server-v0.4.0` the server only.
+  `v*.*.*` does not match `mytool-server-v0.4.0`, because a tag pattern matches from the start.
+- **each tag must match its own package's version**, so a forgotten version bump stops the release before anything
+  is built.
+- **the archives carry each tool's own version**: `mytool-v1.3.0-TARGET.tar.gz` in release `v1.3.0`,
+  `mytool-server-v0.4.0-TARGET.tar.gz` in release `mytool-server-v0.4.0`.
+- **the repository's latest release stays the main tool's**, because the server's releases are created with
+  `make-latest: false`. Installers that read `releases/latest` keep finding the main tool. A release published by hand
+  from a draft can still be marked latest in GitHub's page, so an installer is safer if it looks for the newest
+  release whose tag has its prefix.
+- **release notes start at the tool's own previous release**: the newest published release whose tag is the same
+  prefix + a version. The notes list every pull request merged in between, including ones that only touched the
+  other tool.
+
+Each tool's version lives in its own `Cargo.toml` (`version = ...`, not `version.workspace = true`), and is bumped when
+that tool changes, including when a library it depends on in the workspace changes.
+
 ## Inputs
 
 | Input | Default | Meaning |
@@ -79,6 +134,8 @@ workflow uses.
 | `smoke-dir` | `.github/release/smoke` | Where the smoke scripts are, relative to the repository root. It must resolve, through any symbolic links, inside the repository. |
 | `require-smoke` | `true` | Fail if a binary has no smoke script. |
 | `draft` | `false` | Create the release as a draft. |
+| `tag-prefix` | `v` | What comes before the version in the tag. A tag must be `tag-prefix` + the version of `version-package`: `v1.2.0`, or `server-v0.3.0` with `server-v`. Starts with a letter; letters, digits, `.`, `_`, `-`. See [Several tools in one repository](#several-tools-in-one-repository). |
+| `make-latest` | `true` | Mark the release as the repository's latest. `false` for a second tool's releases. |
 | `rust-toolchain` | `1.99.1` | The toolchain for every build and the tests. Set through `RUSTUP_TOOLCHAIN`, so it wins over a `rust-toolchain.toml`. Move it on purpose. |
 | `macos-min` | `11.0` | `MACOSX_DEPLOYMENT_TARGET` for the macOS builds; the binary must declare exactly this minimum. |
 | `extra-system-dlls` | `""` | Windows DLLs to allow on top of the built-in system list. The workflow takes the caller's word that these are present on every supported Windows; nothing stops this list naming a C runtime or third-party DLL. |
@@ -136,7 +193,7 @@ Why:
 
 ## What runs
 
-1. **plan** checks the inputs, reads the version, on a tag checks the tag is `v` + the version, and turns `targets`
+1. **plan** checks the inputs, reads the version, on a tag checks the tag is `tag-prefix` + the version and finds the previous release with that prefix, and turns `targets`
    into one build matrix per family (gnu, musl, macOS, Windows) and the exact list of archives the release must
    hold. A family with no targets is skipped.
 2. **test**: `cargo test --locked` with `cargo-args`, the pinned toolchain, on the commit being released.
@@ -171,7 +228,9 @@ Why:
    `attestations`). It runs no caller code: it downloads `rust-release-dist` by its artifact ID (download-artifact
    checks the artifact's digest), checks the file list and `checksums.txt` once more, attests provenance for every
    archive, checks the tag still names the commit that was built, and runs `gh release create --verify-tag` (so it
-   never creates a tag), as a pre-release if the version has a `-` before any `+`, as a draft if `draft` is set.
+   never creates a tag), as a pre-release if the version has a `-` before any `+`, as a draft if `draft` is set,
+   not marked latest if `make-latest` is false, with notes starting at the previous release with the same tag prefix
+   (found by the plan job).
 
 Logs record the versions that matter: the runner image, the OS release, `gcc` and the glibc package in the gnu build
 containers, the Alpine release and `gcc`, `sw_vers`, the macOS SDK and `clang`, the Visual Studio version, `rustc -vV`

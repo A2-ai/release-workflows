@@ -96,6 +96,30 @@ expect_fail "plan: not semver" "is not a semantic version" plan VERSION=1.2
 expect_fail "plan: version with a glob" "is not a semantic version" plan VERSION="1.2.*"
 expect_fail "plan: tag mismatch" "the tag is v1.2.4 but the version is 1.2.3" plan GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.4
 expect_pass "plan: tag match" plan GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3
+expect_pass "plan: tag match with a tag prefix" plan TAG_PREFIX=server-v GITHUB_REF_TYPE=tag GITHUB_REF_NAME=server-v1.2.3
+expect_fail "plan: a plain v tag with a tag prefix" "the tag must be server-v1.2.3" \
+    plan TAG_PREFIX=server-v GITHUB_REF_TYPE=tag GITHUB_REF_NAME=v1.2.3
+expect_fail "plan: another tool's tag" "the tag must be v1.2.3" plan GITHUB_REF_TYPE=tag GITHUB_REF_NAME=server-v1.2.3
+expect_pass "plan: a tag prefix on a branch" plan TAG_PREFIX=server-v
+for prefix in "" "-v" "1v" "a v" 'v$(id)' "v/"; do
+    expect_fail "plan: tag prefix '$prefix' refused" "tag-prefix '$prefix' must start with a letter" plan TAG_PREFIX="$prefix"
+done
+
+# --- previous-tag.sh ---
+previous() { printf '%s\n' $1 | "$RELEASE_SH" "$scripts/previous-tag.sh" "$2" "$3"; }
+check_previous() {
+    name=$1 want=$2; shift 2
+    if got=$(previous "$@" 2>&1) && [ "$got" = "$want" ]; then ok "previous-tag: $name"; else bad "previous-tag: $name: got '$got', want '$want'"; fi
+}
+tags="server-v0.3.0 v1.2.0 server-v0.2.0 v1.1.0 v1.1.0-rc.1 server-v0.1.0"
+check_previous "main tool skips the other tool's newer release" v1.2.0 "$tags" v v1.3.0
+check_previous "the other tool skips the main tool's releases" server-v0.3.0 "$tags" server-v server-v0.4.0
+check_previous "the current tag is skipped" server-v0.2.0 "$tags" server-v server-v0.3.0
+check_previous "pre-releases count" v1.1.0-rc.1 "v1.1.0-rc.1 v1.0.0" v v1.1.0
+check_previous "a longer prefix that starts the same way is another tool" "" "servers-v1.0.0 server-vnext" server-v server-v0.4.0
+check_previous "tags that are not prefix + version are skipped" v1.0.0 "vnext v1 v1.2 latest v1.0.0" v v2.0.0
+check_previous "no earlier release" "" "" v v1.0.0
+check_previous "no release of this tool yet" "" "v1.2.0 v1.1.0" server-v server-v0.1.0
 expect_pass "plan: pre-release version" plan VERSION=1.2.3-rc.1+build-7
 expect_fail "plan: quote in cargo-args" "cargo-args holds characters" plan CARGO_ARGS="--features 'a b'"
 expect_fail "plan: glob in cargo-args" "cargo-args holds characters" plan CARGO_ARGS="-p *"

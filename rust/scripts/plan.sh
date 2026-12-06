@@ -6,7 +6,8 @@
 #
 # Reads the workflow inputs from the environment: VERSION (from `cargo metadata`), BINS, TARGETS, LAYOUT,
 # ARCHIVE_NAME (blank: the first binary), VERSION_CHECK, RUST_TOOLCHAIN, MACOS_MIN, CARGO_ARGS, DNF_PACKAGES,
-# APK_PACKAGES, BREW_PACKAGES, EXTRA_SYSTEM_DLLS, SMOKE_DIR, and GITHUB_REF_TYPE / GITHUB_REF_NAME for the tag check.
+# APK_PACKAGES, BREW_PACKAGES, EXTRA_SYSTEM_DLLS, SMOKE_DIR, TAG_PREFIX (default v), and GITHUB_REF_TYPE /
+# GITHUB_REF_NAME for the tag check.
 # Writes `key=value` lines to $GITHUB_OUTPUT, or to stdout when it is unset; list values are written normalized (one
 # space between words, no CR, LF or tab), and every later job uses those, never the raw inputs. Also checks, in the
 # caller's checkout (the current directory), that SMOKE_DIR and each smoke script resolve inside the repository, and
@@ -50,9 +51,15 @@ if ! printf '%s\n' "$VERSION" \
     | grep -Eqx '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?'; then
     problem "the version '$VERSION' is not a semantic version"
 fi
-if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "v$VERSION" != "${GITHUB_REF_NAME:-}" ]; then
-    problem "the tag is ${GITHUB_REF_NAME:-} but the version is $VERSION: the tag must be v$VERSION"
-fi
+TAG_PREFIX=${TAG_PREFIX-v}
+case $TAG_PREFIX in
+'' | [!A-Za-z]* | *[!A-Za-z0-9._-]*)
+    problem "tag-prefix '$TAG_PREFIX' must start with a letter and hold only letters, digits, '.', '_' and '-'"
+    ;;
+*) if [ "${GITHUB_REF_TYPE:-}" = tag ] && [ "$TAG_PREFIX$VERSION" != "${GITHUB_REF_NAME:-}" ]; then
+    problem "the tag is ${GITHUB_REF_NAME:-} but the version is $VERSION: the tag must be $TAG_PREFIX$VERSION"
+fi ;;
+esac
 
 # --- binaries ---
 BINS=$(words "${BINS-}")
