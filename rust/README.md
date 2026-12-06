@@ -232,8 +232,23 @@ gh attestation verify mytool-v1.2.0-x86_64-unknown-linux-gnu.tar.gz \
 ```
 
 `--repo` is the tool's repository: the source the archive was built from. `--signer-workflow` is this workflow,
-because the signing happens in it, not in the caller's `release.yml`. Add `--source-ref refs/tags/v1.2.0` to also
-require the tag, or `--signer-digest <sha>` to require a particular commit of this workflow.
+because the signing happens in it, not in the caller's `release.yml`; naming the caller's `release.yml` there fails.
+Add `--source-ref refs/tags/v1.2.0` to also require the tag, or `--signer-digest <sha>` to require the commit of this
+workflow the caller pinned.
+
+For rust-build-ci-example v0.4.0 the certificate reads (`gh attestation verify ... --format json`):
+
+```
+buildSignerURI:         https://github.com/A2-ai/release-workflows/.github/workflows/rust-release.yml@9efa4bf721b1c87c9b43f746f93c096c5382e92d
+buildSignerDigest:      9efa4bf721b1c87c9b43f746f93c096c5382e92d
+sourceRepositoryURI:    https://github.com/A2-ai/rust-build-ci-example
+sourceRepositoryRef:    refs/tags/v0.4.0
+sourceRepositoryDigest: 58faeb546f7801bcb24addaf019a0572b8ab152d
+buildConfigURI:         https://github.com/A2-ai/rust-build-ci-example/.github/workflows/release.yml@refs/tags/v0.4.0
+```
+
+`gh attestation verify` prints nothing when its output is not a terminal; check its exit status, or use
+`--format json`.
 
 ## What the checks establish, and what they do not
 
