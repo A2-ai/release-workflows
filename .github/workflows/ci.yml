@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  ACTIONLINT_VERSION: 1.7.12
+  # sha256 of actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz, from the release's checksums file.
+  ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint
+        run: |
+          archive=actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz
+          curl -sSfLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/$archive"
+          echo "$ACTIONLINT_SHA256  $archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/bin" actionlint
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          find . -name '*.sh' -not -path './.git/*' -print | sort | xargs shellcheck --shell=sh --external-sources
+      - name: actionlint
+        # actionlint runs shellcheck on every `run:` block too.
+        run: |
+          actionlint -version
+          actionlint -color
+
+  test:
+    name: test (${{ matrix.shell }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # dash is Ubuntu's sh; busybox is the sh of Alpine and of the busybox verify image.
+        shell: [dash, bash, busybox]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Script tests
+        if: matrix.shell != 'busybox'
+        run: ${{ matrix.shell }} rust/tests/run.sh
+      - name: Script tests, in Alpine
+        if: matrix.shell == 'busybox'
+        run: docker run --rm -v "$PWD:/src:ro" -w /src alpine:3 sh -c 'apk add --no-cache tar >/dev/null; sh rust/tests/run.sh'

@@ -1,0 +1,613 @@
+name: Rust release
+
+# Builds, checks and publishes the release binaries of a Rust repository. Called from that repository's own workflow,
+# pinned to a full commit SHA of this repository; see rust/README.md for every input and a caller to copy.
+#
+# A tag push in the caller builds, checks, attests and publishes. Any other event (a manual run) does everything except
+# attesting and publishing, and keeps the archives as the run's `dist` artifact.
+#
+# The helper scripts come from rust/scripts in this repository at the commit the caller pinned (job.workflow_sha), not
+# from the caller's checkout and not from a branch.
+
+on:
+  workflow_call:
+    inputs:
+      bins:
+        description: Binary names to build and ship, separated by spaces.
+        type: string
+        required: true
+      version-package:
+        description: The Cargo package whose version names the release. A tag must be v + that version.
+        type: string
+        required: true
+      cargo-args:
+        description: Extra `cargo build` and `cargo test` arguments, such as `--features cli` or `-p dvs-cli`.
+        type: string
+        default: ""
+      targets:
+        description: Target triples to build, separated by spaces, from the supported table in rust/README.md.
+        type: string
+        default: >-
+          x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+          aarch64-apple-darwin x86_64-pc-windows-msvc
+      layout:
+        description: per-binary (NAME-vVERSION-TARGET, one binary each) or per-target (ARCHIVE-vVERSION-TARGET, all).
+        type: string
+        default: per-binary
+      archive-name:
+        description: The ARCHIVE part of per-target archive names. Blank means the first binary.
+        type: string
+        default: ""
+      version-check:
+        description: What `--version` must print. name-version, name-version-commit, version or none.
+        type: string
+        default: name-version
+      smoke-dir:
+        description: Directory in the caller's repository holding NAME.sh smoke scripts, and fixtures/.
+        type: string
+        default: .github/release/smoke
+      require-smoke:
+        description: Fail if a binary has no smoke script.
+        type: boolean
+        default: true
+      draft:
+        description: Publish the release as a draft.
+        type: boolean
+        default: false
+      rust-toolchain:
+        description: The Rust toolchain for every build and the tests.
+        type: string
+        default: "1.99.1"
+      macos-min:
+        description: The minimum macOS the binaries declare (MACOSX_DEPLOYMENT_TARGET), checked exactly.
+        type: string
+        default: "11.0"
+      extra-system-dlls:
+        description: Windows DLLs to allow on top of the built-in system list, separated by spaces.
+        type: string
+        default: ""
+      dnf-packages:
+        description: Extra packages for the AlmaLinux (gnu) builds.
+        type: string
+        default: ""
+      apk-packages:
+        description: Extra packages for the Alpine (musl) builds.
+        type: string
+        default: ""
+      brew-packages:
+        description: Extra Homebrew packages for the macOS builds.
+        type: string
+        default: ""
+    outputs:
+      version:
+        description: The release version, without the v.
+        value: ${{ jobs.plan.outputs.version }}
+      tag:
+        description: The tag that was published, or empty if nothing was published.
+        value: ${{ jobs.release.outputs.tag }}
+      published:
+        description: "'true' if a release was published (or drafted), 'false' otherwise."
+        value: ${{ jobs.release.outputs.published }}
+      prerelease:
+        description: "'true' if the version is a pre-release (a - before any +), 'false' otherwise."
+        value: ${{ jobs.release.outputs.prerelease }}
+
+permissions:
+  contents: read
+
+env:
+  BINS: ${{ inputs.bins }}
+  CARGO_ARGS: ${{ inputs.cargo-args }}
+  LAYOUT: ${{ inputs.layout }}
+  VERSION_CHECK: ${{ inputs.version-check }}
+  SMOKE_DIR: ${{ inputs.smoke-dir }}
+  REQUIRE_SMOKE: ${{ inputs.require-smoke }}
+  RUST_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+
+jobs:
+  # Checks the inputs, reads the version, and on a tag checks the tag names it, before anything is built. Turns the
+  # target list into one matrix per job family and the exact list of archives the release must hold.
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      bins: ${{ steps.plan.outputs.bins }}
+      archive_name: ${{ steps.plan.outputs.archive_name }}
+      linux_gnu: ${{ steps.plan.outputs.linux_gnu }}
+      linux_musl: ${{ steps.plan.outputs.linux_musl }}
+      macos: ${{ steps.plan.outputs.macos }}
+      windows: ${{ steps.plan.outputs.windows }}
+      verify: ${{ steps.plan.outputs.verify }}
+      assets: ${{ steps.plan.outputs.assets }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          mv .release-workflows/rust/scripts "$RUNNER_TEMP/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
+      - id: plan
+        env:
+          VERSION_PACKAGE: ${{ inputs.version-package }}
+          TARGETS: ${{ inputs.targets }}
+          ARCHIVE_NAME: ${{ inputs.archive-name }}
+          MACOS_MIN: ${{ inputs.macos-min }}
+          EXTRA_SYSTEM_DLLS: ${{ inputs.extra-system-dlls }}
+          DNF_PACKAGES: ${{ inputs.dnf-packages }}
+          APK_PACKAGES: ${{ inputs.apk-packages }}
+          BREW_PACKAGES: ${{ inputs.brew-packages }}
+        run: |
+          case $VERSION_PACKAGE in
+            '' | *[!A-Za-z0-9_-]*) echo "::error::version-package '$VERSION_PACKAGE' is not a package name"; exit 1 ;;
+          esac
+          cargo -V
+          VERSION=$(cargo metadata --no-deps --format-version 1 --locked | jq -er --arg p "$VERSION_PACKAGE" '
+            [.packages[] | select(.name == $p)]
+            | if length == 1 then .[0].version else error("no package \($p) in the workspace") end')
+          export VERSION
+          echo "version $VERSION, commit $GITHUB_SHA, ref $GITHUB_REF"
+          sh "$RELEASE_SCRIPTS/plan.sh"
+
+  # The test suite, with the release toolchain, on the commit being released.
+  test:
+    needs: plan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          set -f
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          export RUSTUP_TOOLCHAIN="$RUST_TOOLCHAIN"
+          rustc -vV
+          # shellcheck disable=SC2086 # a word list, checked by the plan job
+          cargo test --locked $CARGO_ARGS
+
+  # glibc builds run in the oldest OS they support, so they link against its glibc.
+  linux-gnu:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.linux_gnu != '[]'
+    runs-on: ${{ matrix.runner }}
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.linux_gnu) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE_NAME: ${{ needs.plan.outputs.archive_name }}
+      DNF_PACKAGES: ${{ inputs.dnf-packages }}
+    steps:
+      # git first, so the checkout is a real clone and the build can read the commit.
+      - name: Install build tools
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # a word list, checked by the plan job
+          dnf install -y gcc gcc-c++ make git tar gzip binutils diffutils $DNF_PACKAGES
+          command -v curl >/dev/null || dnf install -y curl
+          cat /etc/os-release
+          gcc --version | head -n 1
+          rpm -q glibc
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE/.release-workflows"
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          mv .release-workflows/rust/scripts "$RUNNER_TEMP/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
+
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain "$RUST_TOOLCHAIN" --target "${{ matrix.target }}"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Build
+        env:
+          RUSTUP_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+        run: |
+          # The workspace belongs to the runner's user, not the container's root.
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          sh "$RELEASE_SCRIPTS/build.sh" "${{ matrix.target }}"
+
+      - name: Check
+        env:
+          GLIBC_MAX: ${{ matrix.glibc_max }}
+        run: sh "$RELEASE_SCRIPTS/check-binaries.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release"
+
+      - name: Package
+        run: sh "$RELEASE_SCRIPTS/package.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # musl builds run in Alpine, where musl is the system C library: Rust, the C compiler and the C library all agree,
+  # with no cross toolchain, and the binaries are static. The job runs on the runner and builds with `docker run`:
+  # with an Alpine container job on the arm64 runner, actions/checkout failed to start.
+  linux-musl:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.linux_musl != '[]'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.linux_musl) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE_NAME: ${{ needs.plan.outputs.archive_name }}
+      APK_PACKAGES: ${{ inputs.apk-packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          mv .release-workflows/rust/scripts "$RUNNER_TEMP/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
+      - name: Build, check and package in Alpine
+        run: |
+          docker pull --quiet "${{ matrix.image }}" >/dev/null
+          echo "image: $(docker image inspect --format '{{index .RepoDigests 0}}' "${{ matrix.image }}")"
+          docker run --rm -v "$PWD:/src" -w /src -v "$RELEASE_SCRIPTS:/release-scripts:ro" \
+            -e RUST_TOOLCHAIN -e BINS -e CARGO_ARGS -e APK_PACKAGES -e LAYOUT -e ARCHIVE_NAME -e VERSION \
+            -e VERSION_CHECK -e SMOKE_DIR -e REQUIRE_SMOKE -e GITHUB_SHA -e GITHUB_REF_TYPE -e GITHUB_REF_NAME \
+            "${{ matrix.image }}" sh /release-scripts/build-in-alpine.sh "${{ matrix.target }}"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.macos != '[]'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.macos) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE_NAME: ${{ needs.plan.outputs.archive_name }}
+      # Stated, so the C code built by cc gets the same minimum as the Rust code; checked exactly after the build.
+      MACOSX_DEPLOYMENT_TARGET: ${{ inputs.macos-min }}
+      MACOS_MIN: ${{ inputs.macos-min }}
+      BREW_PACKAGES: ${{ inputs.brew-packages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          mv .release-workflows/rust/scripts "$RUNNER_TEMP/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
+      - name: Install build tools
+        if: inputs.brew-packages != ''
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # a word list, checked by the plan job
+          brew install $BREW_PACKAGES
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          sw_vers
+          echo "SDK $(xcrun --show-sdk-version); $(clang --version | head -n 1)"
+      - name: Build
+        env:
+          RUSTUP_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+        run: sh "$RELEASE_SCRIPTS/build.sh" "${{ matrix.target }}"
+      - name: Check
+        run: sh "$RELEASE_SCRIPTS/check-binaries.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release"
+      - name: Package
+        run: sh "$RELEASE_SCRIPTS/package.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: ${{ matrix.target }}
+    needs: plan
+    if: needs.plan.outputs.windows != '[]'
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.windows) }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE_NAME: ${{ needs.plan.outputs.archive_name }}
+      # Link the C runtime in, so the binary runs without the Visual C++ redistributable installed.
+      RUSTFLAGS: -C target-feature=+crt-static
+      EXTRA_SYSTEM_DLLS: ${{ inputs.extra-system-dlls }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          mv .release-workflows/rust/scripts "$tmp/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$tmp/release-scripts" >> "$GITHUB_ENV"
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --target "${{ matrix.target }}"
+          echo "runner image: ${ImageOS:-?} ${ImageVersion:-?}"
+      - name: Find dumpbin
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          & $vswhere -latest -products * -property displayName
+          & $vswhere -latest -products * -property catalog_productDisplayVersion
+          $dumpbin = & $vswhere -latest -products * -find "VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe" | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin not found" }
+          "DUMPBIN=$dumpbin" >> $env:GITHUB_ENV
+      - name: Build
+        env:
+          RUSTUP_TOOLCHAIN: ${{ inputs.rust-toolchain }}
+        run: sh "$RELEASE_SCRIPTS/build.sh" "${{ matrix.target }}"
+      - name: Check
+        run: sh "$RELEASE_SCRIPTS/check-binaries.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release"
+      - name: Package
+        run: sh "$RELEASE_SCRIPTS/package.sh" "${{ matrix.target }}" "target/${{ matrix.target }}/release" dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  # Runs each Linux archive, as the build uploaded it, in a clean image with no build tools: the gnu ones in the
+  # oldest OS they claim, the musl ones in busybox, which has no C library to lend them. This is the OS's userspace on
+  # the runner's kernel and CPU, not a full install of that OS.
+  verify:
+    name: verify ${{ matrix.target }} in ${{ matrix.image }}
+    needs: [plan, linux-gnu, linux-musl]
+    # Runs when at least one Linux family was built and none failed; a family with no targets is skipped.
+    if: >-
+      !cancelled() && needs.plan.outputs.verify != '[]'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.verify) }}
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      ARCHIVE_NAME: ${{ needs.plan.outputs.archive_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: ${{ inputs.smoke-dir }}
+          persist-credentials: false
+      - name: Fetch the release scripts at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .release-workflows
+          sparse-checkout: rust/scripts
+          persist-credentials: false
+      - name: Check the release scripts' commit
+        env:
+          WORKFLOW_REF: ${{ job.workflow_ref }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          got=$(git -C .release-workflows rev-parse HEAD)
+          echo "workflow: $WORKFLOW_REF"
+          echo "scripts:  $got"
+          if [ -z "$WORKFLOW_SHA" ] || [ "$got" != "$WORKFLOW_SHA" ]; then
+            echo "::error::the scripts are at '$got', but the workflow is at '$WORKFLOW_SHA'"
+            exit 1
+          fi
+          mv .release-workflows/rust/scripts "$RUNNER_TEMP/release-scripts"
+          rm -rf .release-workflows
+          echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: build-${{ matrix.target }}
+          path: dist
+      - name: Run in ${{ matrix.image }}
+        run: sh "$RELEASE_SCRIPTS/verify-archives.sh" "${{ matrix.target }}" "${{ matrix.image }}" dist
+
+  release:
+    needs: [plan, test, linux-gnu, linux-musl, macos, windows, verify]
+    # Families with no targets are skipped; anything that failed or was cancelled stops the release. The archive check
+    # below is what makes sure nothing that should have been built is missing.
+    if: >-
+      !cancelled() && needs.plan.result == 'success' && needs.test.result == 'success'
+      && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    outputs:
+      tag: ${{ steps.publish.outputs.tag }}
+      published: ${{ steps.publish.outputs.published || 'false' }}
+      prerelease: ${{ steps.kind.outputs.prerelease }}
+    env:
+      ASSETS: ${{ needs.plan.outputs.assets }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          path: dist
+          merge-multiple: true
+      - name: Check the archives are exactly the expected ones, and write checksums
+        run: |
+          set -f
+          # shellcheck disable=SC2086 # the plan job's list of checked names
+          printf '%s\n' $ASSETS | sort > expected.txt
+          [ -s expected.txt ] || { echo "::error::the plan listed no archives"; exit 1; }
+          (cd dist && ls -A) | sort > received.txt
+          if ! diff -u expected.txt received.txt; then
+            echo "::error::the archives received are not the expected set (- expected, + received)"
+            exit 1
+          fi
+          cd dist
+          xargs sha256sum < ../expected.txt > checksums.txt
+          cat checksums.txt
+
+      - name: Pre-release or not
+        id: kind
+        run: |
+          # A pre-release has a `-` in its version, before any `+build` part.
+          prerelease=false
+          case "${VERSION%%+*}" in *-*) prerelease=true ;; esac
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
+          echo "version $VERSION: prerelease=$prerelease"
+
+      - name: Attest build provenance
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: dist/checksums.txt
+
+      - name: Publish
+        id: publish
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ steps.kind.outputs.prerelease }}
+        run: |
+          set -f
+          # The tag must still name the commit that was built.
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/$TAG" --jq .sha)
+          if [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::$TAG now names $tagged, but $GITHUB_SHA was built"
+            exit 1
+          fi
+          set --
+          [ "$PRERELEASE" = true ] && set -- "$@" --prerelease
+          [ "$DRAFT" = true ] && set -- "$@" --draft
+          files=$(sed 's|^|dist/|' expected.txt)
+          # shellcheck disable=SC2086 # checked archive names
+          gh release create "$TAG" $files dist/checksums.txt --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --generate-notes "$@"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "published=true" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the archives of a manual run
+        if: ${{ !(github.event_name == 'push' && github.ref_type == 'tag') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          retention-days: 7
