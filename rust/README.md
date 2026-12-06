@@ -27,7 +27,7 @@ jobs:
       contents: write      # create the release
       id-token: write      # sign the attestations
       attestations: write  # store the attestations
-    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.1.1
+    uses: A2-ai/release-workflows/.github/workflows/rust-release.yml@<full commit sha> # v0.2.0
     with:
       bins: mytool
       version-package: mytool
@@ -298,8 +298,8 @@ running job, which is the commit the caller pinned. The next step compares `git 
 with `job.workflow_sha`, fails on any difference or an empty value, and logs both, for example:
 
 ```
-workflow: A2-ai/release-workflows/.github/workflows/rust-release.yml@c7526f6d74fd8f2ac547402bcf2533338f228c8d
-scripts:  c7526f6d74fd8f2ac547402bcf2533338f228c8d
+workflow: A2-ai/release-workflows/.github/workflows/rust-release.yml@385d7d46adf53e67ce742d11296c28eebef2aa29
+scripts:  385d7d46adf53e67ce742d11296c28eebef2aa29
 ```
 
 The scripts are then moved out of the caller's working tree, to `$RUNNER_TEMP/release-scripts`, so the build sees
@@ -324,15 +324,16 @@ because the signing happens in it, not in the caller's `release.yml`; naming the
 Add `--source-ref refs/tags/v1.2.0` to also require the tag, or `--signer-digest <sha>` to require the commit of this
 workflow the caller pinned.
 
-For rust-build-ci-example v0.4.1 the certificate reads (`gh attestation verify ... --format json`):
+For rust-build-ci-example's `ci-example-server-v0.5.0`, released on its own tag prefix, the certificate reads
+(`gh attestation verify ... --format json`):
 
 ```
-buildSignerURI:         https://github.com/A2-ai/release-workflows/.github/workflows/rust-release.yml@c7526f6d74fd8f2ac547402bcf2533338f228c8d
-buildSignerDigest:      c7526f6d74fd8f2ac547402bcf2533338f228c8d
+buildSignerURI:         https://github.com/A2-ai/release-workflows/.github/workflows/rust-release.yml@385d7d46adf53e67ce742d11296c28eebef2aa29
+buildSignerDigest:      385d7d46adf53e67ce742d11296c28eebef2aa29
 sourceRepositoryURI:    https://github.com/A2-ai/rust-build-ci-example
-sourceRepositoryRef:    refs/tags/v0.4.1
-sourceRepositoryDigest: b6ea785ff80b914e2f75dc6f09de319ca429eb7a
-buildConfigURI:         https://github.com/A2-ai/rust-build-ci-example/.github/workflows/release.yml@refs/tags/v0.4.1
+sourceRepositoryRef:    refs/tags/ci-example-server-v0.5.0
+sourceRepositoryDigest: c0940904b02e41df4f3439269ea0bf541f991e3f
+buildConfigURI:         https://github.com/A2-ai/rust-build-ci-example/.github/workflows/release-ci-example-server.yml@refs/tags/ci-example-server-v0.5.0
 ```
 
 `gh attestation verify` prints nothing when its output is not a terminal; check its exit status, or use
