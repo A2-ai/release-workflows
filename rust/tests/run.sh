@@ -277,5 +277,25 @@ expect_fail "assemble: a dist that is not empty" "dist is not empty" assemble
 fresh; rm -r "$tmp/as/build/rust-release-build-$win" "$tmp/as/verified" "$tmp/as/build/rust-release-build-$gnu/b-v1.2.3-$gnu.tar.gz"
 expect_pass "assemble: gnu only, per-target, nothing verified" assemble LAYOUT=per-target TARGETS=$gnu VERIFY_TARGETS= ARCHIVE_NAME=a
 
+# One planned target: download-artifact puts a single matched artifact's files straight into the path.
+flat() { # gnu only, its build and verify artifacts unpacked flat
+    fresh
+    rm -r "$tmp/as/build/rust-release-build-$win"
+    mv "$tmp/as/build/rust-release-build-$gnu" "$tmp/as/b" && rm -r "$tmp/as/build" && mv "$tmp/as/b" "$tmp/as/build"
+    mv "$tmp/as/verified/rust-release-verified-$gnu" "$tmp/as/v" && rm -r "$tmp/as/verified" && mv "$tmp/as/v" "$tmp/as/verified"
+}
+flat
+expect_pass "assemble: one target, unpacked flat" assemble TARGETS=$gnu
+check "assemble: one target, unpacked flat, checksums" "$(cd "$tmp/as/dist" && sha256 -c checksums.txt | grep -c ': OK$')" 2
+flat; rm "$tmp/as/build/b-v1.2.3-$gnu.tar.gz"
+expect_fail "assemble: one target, unpacked flat, a missing archive" "rust-release-build-$gnu holds 'a-v1.2.3-$gnu.tar.gz'" assemble TARGETS=$gnu
+flat; printf 'other bytes' >"$tmp/as/build/a-v1.2.3-$gnu.tar.gz"
+expect_fail "assemble: one target, unpacked flat, changed bytes" "is not the one its verify job ran" assemble TARGETS=$gnu
+flat; printf x >"$tmp/as/build/extra.tar.gz"
+expect_fail "assemble: one target, unpacked flat, an extra file" "rust-release-build-$gnu holds" assemble TARGETS=$gnu
+fresh; rm -r "$tmp/as/build/rust-release-build-$win"; mv "$tmp/as/build/rust-release-build-$gnu"/* "$tmp/as/build/"
+rmdir "$tmp/as/build/rust-release-build-$gnu"
+expect_fail "assemble: two targets planned, one artifact unpacked flat" "the build artifacts are" assemble
+
 echo "$passed passed, $failed failed"
 [ "$failed" -eq 0 ]

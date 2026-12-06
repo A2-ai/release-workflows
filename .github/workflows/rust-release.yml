@@ -601,7 +601,8 @@ jobs:
           rm -rf .release-workflows
           echo "RELEASE_SCRIPTS=$RUNNER_TEMP/release-scripts" >> "$GITHUB_ENV"
       # A pattern naming exactly the planned artifacts (rust-release-build-{a,b}), without merging: each artifact lands
-      # in a directory of its own, and assemble.sh rejects anything it did not plan.
+      # in a directory of its own (or, if just one is planned, in in/build itself), and assemble.sh rejects anything it
+      # did not plan.
       - name: Download the build artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:

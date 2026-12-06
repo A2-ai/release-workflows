@@ -5,7 +5,9 @@
 #
 # BUILD holds one directory per build artifact, rust-release-build-TARGET (download-artifact without merging).
 # VERIFIED holds one directory per verify artifact, rust-release-verified-TARGET, each holding verified.txt, the
-# `sha256  ARCHIVE` lines of the archives that verify job ran. Fails, reporting every problem, unless:
+# `sha256  ARCHIVE` lines of the archives that verify job ran. download-artifact puts each artifact in a directory of
+# its own only when its pattern matched more than one; when exactly one is planned, its files may be in BUILD (or
+# VERIFIED) itself, and that is accepted. Fails, reporting every problem, unless:
 # - BUILD holds exactly one artifact per planned target, and nothing else;
 # - each holds exactly the archives planned for its target, as plain files, and no archive name appears twice;
 # - VERIFIED holds exactly one record per verified (Linux) target, listing exactly that target's archives, and each
@@ -45,13 +47,29 @@ planned() {
 artifact_names() {
     for _t in $2; do echo "$1$_t"; done | sort
 }
+# Checks directory $1 holds exactly the artifacts named by prefix $2 and targets $3. Sets ONE to "yes" if just one
+# was planned and its files are in $1 itself (download-artifact's layout for a single match).
+check_artifacts() { # dir prefix targets label
+    ONE=no
+    _want=$(artifact_names "$2" "$3")
+    _got=$(entries "$1")
+    # shellcheck disable=SC2086 # checked names
+    set -- "$1" "$2" "$3" "$4" $3
+    if [ "$#" -eq 5 ] && [ -n "$_got" ] && [ "$_got" != "$_want" ]; then
+        ONE=yes
+    elif [ "$_got" != "$_want" ]; then
+        fail "the $4 are '$(words "$_got")', want '$(words "$_want")'"
+    fi
+}
+# The directory holding the artifact $2 under $1, given check_artifacts' ONE for $1.
+artifact_dir() { # dir name one
+    if [ "$3" = yes ]; then echo "$1"; else echo "$1/$2"; fi
+}
 
-got=$(entries "$build")
-want=$(artifact_names rust-release-build- "$TARGETS")
-[ "$got" = "$want" ] || fail "the build artifacts are '$(words "$got")', want '$(words "$want")'"
-got=$(entries "$verified")
-want=$(artifact_names rust-release-verified- "$VERIFY_TARGETS")
-[ "$got" = "$want" ] || fail "the verify records are '$(words "$got")', want '$(words "$want")'"
+check_artifacts "$build" rust-release-build- "$TARGETS" "build artifacts"
+build_one=$ONE
+check_artifacts "$verified" rust-release-verified- "$VERIFY_TARGETS" "verify records"
+verified_one=$ONE
 mkdir -p "$out"
 [ -z "$(entries "$out")" ] || fail "$out is not empty"
 [ "$failed" -eq 0 ] || exit 1
@@ -59,7 +77,7 @@ mkdir -p "$out"
 seen=' '
 all=''
 for target in $TARGETS; do
-    dir=$build/rust-release-build-$target
+    dir=$(artifact_dir "$build" "rust-release-build-$target" "$build_one")
     want=$(planned "$target")
     got=$(entries "$dir")
     if [ "$got" != "$want" ]; then
@@ -80,7 +98,7 @@ done
 [ "$failed" -eq 0 ] || exit 1
 
 for target in $VERIFY_TARGETS; do
-    record=$(absolute "$verified/rust-release-verified-$target/verified.txt")
+    record=$(absolute "$(artifact_dir "$verified" "rust-release-verified-$target" "$verified_one")/verified.txt")
     if [ ! -f "$record" ]; then
         fail "rust-release-verified-$target holds no verified.txt"
         continue
